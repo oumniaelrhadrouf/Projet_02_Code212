@@ -29,6 +29,7 @@ public class BuildResultHttpProvider implements AutoCloseable {
             }
 
             Map<String, Object> result = Map.of(
+                    "commit", "a".repeat(40),
                     "buildNumber", 1,
                     "passed", true
             );
