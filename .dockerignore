@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!target/
+target/*
+!target/reservations-1.0.0.jar
