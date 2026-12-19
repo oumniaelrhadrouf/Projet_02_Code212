@@ -17,7 +17,12 @@ public final class Application {
         var debut = LocalDateTime.of(2026, 12, 15, 9, 0);
         service.reserver("CAM-01", "Equipe demo", debut, debut.plusHours(1));
 
-        var serveur = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        String bindAddress = System.getenv()
+                .getOrDefault("APP_BIND_ADDRESS", "127.0.0.1");
+
+        var serveur = HttpServer.create(
+                new InetSocketAddress(bindAddress, port), 0
+        );
         serveur.createContext("/health", exchange -> repondre(exchange, "/health", "ok\n"));
         serveur.createContext("/materiels", exchange -> {
             var catalogue = service.catalogue().entrySet().stream()
@@ -33,7 +38,8 @@ public final class Application {
             repondre(exchange, "/reservations", liste);
         });
         serveur.start();
-        System.out.println("Code 212 : http://127.0.0.1:" + serveur.getAddress().getPort());
+        System.out.println("Code 212 : http://" + bindAddress + ":"
+                + serveur.getAddress().getPort());
     }
 
     private static void repondre(HttpExchange exchange, String route, String contenu)
