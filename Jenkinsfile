@@ -176,11 +176,151 @@ pipeline {
             }
         }
 
+        stage('Provenance') {
+            steps {
+
+                powershell '''
+
+                    $ErrorActionPreference = "Stop"
+
+                    $imageRef = (
+                        Get-Content "target/image-ref.txt" -Raw
+                    ).Trim()
+
+                    $parts = $imageRef -split "@", 2
+
+                    if ($parts.Count -ne 2) {
+                        throw "Référence image invalide"
+                    }
+
+                    $digest = $parts[1]
+
+                    if ($digest -notmatch "^sha256:[0-9a-f]{64}$") {
+                        throw "Digest invalide"
+                    }
+
+                    $jarHash = (
+                        Get-FileHash "target/reservations-1.0.0.jar" -Algorithm SHA256
+                    ).Hash.ToLowerInvariant()
+
+                    $sbomHash = (
+                        Get-FileHash "target/sbom.cdx.json" -Algorithm SHA256
+                    ).Hash.ToLowerInvariant()
+
+                    $provenance = [ordered]@{
+
+                        schemaVersion = 1
+
+                        project = "reservations"
+
+                        commit = $env:GIT_SHA
+
+                        buildNumber = [int]$env:BUILD_NUMBER
+
+                        buildUrl = $env:BUILD_URL
+
+                        passed = $true
+
+                        image = $parts[0]
+
+                        digest = $digest
+
+                        imageRef = $imageRef
+
+                        tag = $env:IMAGE_TAG
+
+                        platform = "linux/amd64"
+
+                        jarSha256 = $jarHash
+
+                        sbomSha256 = $sbomHash
+
+                        generatedAt = (Get-Date).ToUniversalTime().ToString("o")
+                    }
+
+                    $provenance |
+                        ConvertTo-Json -Depth 5 |
+                        Set-Content "target/provenance.json" -Encoding UTF8
+
+                    Get-Content "target/provenance.json"
+                '''
+            }
+        }
+
+        stage('Signature provenance') {
+
+            steps {
+
+                withCredentials([
+                    file(
+                        credentialsId: 'code212-provenance-key',
+                        variable: 'PROVENANCE_KEYSTORE'
+                    ),
+                    string(
+                        credentialsId: 'code212-provenance-password',
+                        variable: 'PROVENANCE_PASSWORD'
+                    )
+                ]) {
+
+                    powershell '''
+
+                        $ErrorActionPreference = "Stop"
+
+                        $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+                            $env:PROVENANCE_KEYSTORE,
+                            $env:PROVENANCE_PASSWORD,
+                            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+                        )
+
+                        try {
+
+                            $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey(
+                                $certificate
+                            )
+
+                            $manifestPath = (
+                                Resolve-Path "target/provenance.json"
+                            ).Path
+
+                            $data = [System.IO.File]::ReadAllBytes(
+                                $manifestPath
+                            )
+
+                            $signature = $rsa.SignData(
+                                $data,
+                                [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+                            )
+
+                            $signaturePath = Join-Path (
+                                Resolve-Path "target"
+                            ).Path "provenance.sig"
+
+                            [System.IO.File]::WriteAllBytes(
+                                $signaturePath,
+                                $signature
+                            )
+
+                            Write-Host "Provenance signée avec succès"
+
+                        } finally {
+
+                            if ($null -ne $rsa) {
+                                $rsa.Dispose()
+                            }
+
+                            $certificate.Dispose()
+                        }
+                    '''
+                }
+            }
+        }
+
     }
 
     post {
         success {
-           archiveArtifacts artifacts: 'target/*.jar,target/image-ref.txt,target/sbom.cdx.json',
+           archiveArtifacts artifacts: 'target/*.jar,target/image-ref.txt,target/sbom.cdx.json,target/provenance.json,target/provenance.sig',
                             fingerprint: true
         }
     }
