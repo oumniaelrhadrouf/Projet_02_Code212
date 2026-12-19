@@ -36,7 +36,11 @@ pipeline {
             }
             post {
                 always {
-                    junit 'target/surefire-reports/TEST-*.xml'
+                    junit testResults: 'target/surefire-reports/TEST-*.xml,target/failsafe-reports/TEST-*.xml'
+
+                    archiveArtifacts artifacts: 'target/pacts/*.json',
+                                     allowEmptyArchive: true,
+                                     fingerprint: true
                 }
             }
         }
