@@ -114,12 +114,74 @@ pipeline {
             }
         }
 
+        stage('Génération SBOM') {
+
+            steps {
+
+                withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
+
+                    powershell '''
+
+                        $ErrorActionPreference = "Stop"
+
+                        $imageRef = (
+                            Get-Content "target/image-ref.txt" -Raw
+                        ).Trim()
+
+                        $targetDir = (Resolve-Path "target").Path
+                        $archive = Join-Path $targetDir "image.tar"
+
+                        Write-Host "Image analysée : $imageRef"
+
+                        docker pull --platform linux/amd64 $imageRef
+
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Impossible de récupérer l'image"
+                        }
+
+                        $imageId = (
+                            docker image inspect --platform linux/amd64 --format '{{.Id}}' $imageRef
+                        ).Trim()
+
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Impossible d'identifier l'image"
+                        }
+
+                        docker image save --platform linux/amd64 --output $archive $imageId
+
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Impossible d'exporter l'image"
+                        }
+
+                        docker run --rm --mount "type=bind,source=$targetDir,target=/work" anchore/syft:v1.57.2 "docker-archive:/work/image.tar" -o "cyclonedx-json=/work/sbom.cdx.json"
+
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Génération du SBOM échouée"
+                        }
+
+                        $sbom = Get-Content "target/sbom.cdx.json" -Raw |
+                            ConvertFrom-Json
+
+                        if ($sbom.bomFormat -ne "CycloneDX") {
+                            throw "Format SBOM invalide"
+                        }
+
+                        Write-Host "Format : $($sbom.bomFormat)"
+                        Write-Host "Version : $($sbom.specVersion)"
+                        Write-Host "Nombre de composants : $($sbom.components.Count)"
+
+                        Remove-Item $archive -Force
+                    '''
+                }
+            }
+        }
+
     }
 
     post {
         success {
-            archiveArtifacts artifacts: 'target/*.jar,target/image-ref.txt',
-                             fingerprint: true
+           archiveArtifacts artifacts: 'target/*.jar,target/image-ref.txt,target/sbom.cdx.json',
+                            fingerprint: true
         }
     }
 }
