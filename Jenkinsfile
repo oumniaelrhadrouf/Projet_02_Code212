@@ -1,5 +1,10 @@
+
 pipeline {
     agent any
+
+    environment {
+        DOCKER_BIN = 'C:\\Users\\Oumnia\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin'
+    }
 
     options {
         skipDefaultCheckout()
@@ -17,7 +22,11 @@ pipeline {
 
         stage('Vérification Docker') {
             steps {
-                bat 'docker version'
+                withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
+                    bat 'whoami'
+                    bat 'where docker'
+                    bat 'docker version'
+                }
             }
         }
 
@@ -25,7 +34,6 @@ pipeline {
             steps {
                 bat 'mvn -B clean verify'
             }
-
             post {
                 always {
                     junit 'target/surefire-reports/TEST-*.xml'
