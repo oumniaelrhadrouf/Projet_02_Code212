@@ -1,0 +1,144 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: reservations-latency
+  namespace: recette-progressive
+spec:
+  args:
+    - name: stable-host
+      value: reservations-stable
+    - name: candidate-host
+      value: reservations-canary
+    - name: shared-host
+      value: reservations-progressive
+
+  metrics:
+    - name: latency-check
+      count: 1
+      failureLimit: 0
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 180
+            template:
+              metadata:
+                labels:
+                  code212-analysis: latency
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                containers:
+                  - name: latency-test
+                    image: python:3.12-alpine
+                    command: ["python", "-u", "-c"]
+                    env:
+                      - name: STABLE_HOST
+                        value: "{{args.stable-host}}"
+                      - name: CANDIDATE_HOST
+                        value: "{{args.candidate-host}}"
+                      - name: SHARED_HOST
+                        value: "{{args.shared-host}}"
+                    args:
+                      - |
+                        import os
+                        import time
+                        import math
+                        import http.client
+
+                        MIN_REQUESTS = 30
+                        THRESHOLD_MS = 250
+                        INTERVAL_SECONDS = 2
+
+                        hosts = {
+                            "stable": os.environ["STABLE_HOST"],
+                            "candidate": os.environ["CANDIDATE_HOST"],
+                            "shared": os.environ["SHARED_HOST"]
+                        }
+
+                        samples = {name: [] for name in hosts}
+
+                        def measure(name, host, number):
+                            conn = http.client.HTTPConnection(
+                                host, 8080, timeout=2
+                            )
+                            start = time.monotonic()
+                            try:
+                                conn.request("GET", "/materiels")
+                                response = conn.getresponse()
+                                response.read()
+
+                                duration = (
+                                    time.monotonic() - start
+                                ) * 1000
+
+                                if response.status != 200:
+                                    raise RuntimeError(
+                                        f"HTTP {response.status}"
+                                    )
+
+                                samples[name].append(duration)
+
+                                print(
+                                    f"REQUEST {number} {name}: "
+                                    f"{duration:.2f} ms"
+                                )
+                            except Exception as error:
+                                print(f"ERROR {name}: {error}")
+                            finally:
+                                conn.close()
+
+                        def percentile95(values):
+                            ordered = sorted(values)
+                            index = math.ceil(0.95 * len(ordered)) - 1
+                            return ordered[index]
+
+                        print("START LATENCY ANALYSIS")
+                        print(f"Threshold: {THRESHOLD_MS} ms")
+
+                        start = time.monotonic()
+
+                        for i in range(MIN_REQUESTS):
+                            for name, host in hosts.items():
+                                measure(name, host, i + 1)
+
+                            next_time = start + (
+                                (i + 1) * INTERVAL_SECONDS
+                            )
+                            time.sleep(max(
+                                0, next_time - time.monotonic()
+                            ))
+
+                        duration = time.monotonic() - start
+                        print(f"Observation: {duration:.2f} seconds")
+
+                        passed = True
+
+                        for name, values in samples.items():
+                            if len(values) < MIN_REQUESTS:
+                                print(
+                                    f"{name}: FAIL - insufficient requests"
+                                )
+                                passed = False
+                                continue
+
+                            p95 = percentile95(values)
+
+                            print(
+                                f"{name}: requests={len(values)}, "
+                                f"p95={p95:.2f} ms"
+                            )
+
+                            if name != "shared":
+                                if p95 > THRESHOLD_MS:
+                                    print(f"{name}: FAIL")
+                                    passed = False
+                                else:
+                                    print(f"{name}: PASS")
+
+                        if passed:
+                            print("DECISION: PROMOTION AUTORISEE")
+                            raise SystemExit(0)
+
+                        print("DECISION: PROMOTION REFUSEE")
+                        raise SystemExit(1)
