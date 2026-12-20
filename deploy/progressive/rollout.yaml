@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: reservations
-          image: localhost:5000/reservations@sha256:a6601e5f9a392cb7cee840d7436e2a9bcd122589ba589804cc1d52a8dd08ec58
+          image: localhost:5000/reservations@sha256:cd516b8b969e2825043a50f78df7bcbfee8b79b3c1e69d8e905b89852fabdbe8
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -36,4 +36,9 @@ spec:
       maxUnavailable: 0
       steps:
         - setWeight: 20
-        - pause: {}
+        - pause:
+            duration: 60s
+        - analysis:
+            templates:
+              - templateName: reservations-latency
+        - setWeight: 100
