@@ -25,6 +25,13 @@ public final class Application {
         );
         serveur.createContext("/health", exchange -> repondre(exchange, "/health", "ok\n"));
         serveur.createContext("/materiels", exchange -> {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+
             var catalogue = service.catalogue().entrySet().stream()
                 .sorted(java.util.Map.Entry.comparingByKey())
                 .map(entree -> entree.getKey() + " " + entree.getValue())
