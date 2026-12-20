@@ -1,0 +1,144 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        choice(
+            name: 'CACHE_MODE',
+            choices: ['COLD', 'PRIME', 'WARM'],
+            description: 'Etat du cache Maven'
+        )
+
+        string(
+            name: 'EXPECTED_SHA',
+            defaultValue: '',
+            description: 'Commit attendu pour la comparaison'
+        )
+    }
+
+    environment {
+        DOCKER_BIN = 'C:\\Users\\Oumnia\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+
+                script {
+                    env.SOURCE_SHA = bat(
+                        returnStdout: true,
+                        script: '@git rev-parse HEAD'
+                    ).trim()
+
+                    echo "Commit mesure : ${env.SOURCE_SHA}"
+
+                    if (params.EXPECTED_SHA.trim() &&
+                        env.SOURCE_SHA != params.EXPECTED_SHA.trim()) {
+                        error('Commit different du commit attendu')
+                    }
+                }
+            }
+        }
+
+        stage('Mesure Maven') {
+            steps {
+                withEnv(["PATH+DOCKER=${env.DOCKER_BIN}"]) {
+                    powershell '''
+                        $ErrorActionPreference = "Stop"
+
+                        docker version
+
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Docker indisponible"
+                        }
+
+                        $cacheRoot = Join-Path `
+                            $env:WORKSPACE ".benchmark-m2"
+
+                        New-Item -ItemType Directory `
+                            -Force $cacheRoot | Out-Null
+
+                        $marker = Join-Path $cacheRoot `
+                            "warm-$env:SOURCE_SHA.ready"
+
+                        if ($env:CACHE_MODE -eq "COLD") {
+
+                            $repo = Join-Path $cacheRoot `
+                                "cold-$env:BUILD_NUMBER"
+
+                            if (Test-Path $repo) {
+                                throw "Le cache froid existe deja"
+                            }
+
+                        } else {
+
+                            $repo = Join-Path $cacheRoot "warm"
+
+                            if ($env:CACHE_MODE -eq "WARM" `
+                                -and -not (Test-Path $marker)) {
+                                throw "Executer PRIME avant WARM"
+                            }
+                        }
+
+                        New-Item -ItemType Directory `
+                            -Force $repo | Out-Null
+
+                        Write-Host "CACHE_MODE : $env:CACHE_MODE"
+                        Write-Host "Maven repo : $repo"
+
+                        $watch = [Diagnostics.Stopwatch]::StartNew()
+
+                        & mvn.cmd -B "-Dmaven.repo.local=$repo" clean verify
+
+                        $exitCode = $LASTEXITCODE
+
+                        $watch.Stop()
+
+                        $seconds = [Math]::Round(
+                            $watch.Elapsed.TotalSeconds, 3
+                        )
+
+                        [PSCustomObject]@{
+                            build = $env:BUILD_NUMBER
+                            commit = $env:SOURCE_SHA
+                            mode = $env:CACHE_MODE
+                            seconds = $seconds.ToString(
+                                [Globalization.CultureInfo]::InvariantCulture
+                            )
+                            exit_code = $exitCode
+                        } | Export-Csv `
+                            -Path benchmark-result.csv `
+                            -NoTypeInformation `
+                            -Encoding UTF8
+
+                        Write-Host "DUREE MESUREE : $seconds secondes"
+
+                        if ($exitCode -ne 0) {
+                            throw "Echec de Maven"
+                        }
+
+                        if ($env:CACHE_MODE -eq "PRIME") {
+                            Set-Content -Path $marker -Value "ready"
+                        }
+                    '''
+                }
+            }
+
+            post {
+                always {
+                    junit testResults: 'target/surefire-reports/TEST-*.xml,target/failsafe-reports/TEST-*.xml',
+                          allowEmptyResults: true
+
+                    archiveArtifacts artifacts: 'benchmark-result.csv',
+                                     allowEmptyArchive: true
+                }
+            }
+        }
+    }
+}
