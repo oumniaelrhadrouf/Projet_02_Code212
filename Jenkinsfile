@@ -316,11 +316,177 @@ pipeline {
             }
         }
 
+        stage('Verification provenance') {
+
+            steps {
+
+                withCredentials([
+                    file(
+                        credentialsId: 'code212-provenance-public',
+                        variable: 'PROVENANCE_CERT'
+                    )
+                ]) {
+
+                    powershell '''
+
+                        $ErrorActionPreference = "Stop"
+
+                        # 1. Vérifier la signature numérique
+
+                        $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+                            $env:PROVENANCE_CERT
+                        )
+
+                        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey(
+                            $certificate
+                        )
+
+                        try {
+
+                            $manifestBytes = [System.IO.File]::ReadAllBytes(
+                                (Resolve-Path "target/provenance.json").Path
+                            )
+
+                            $signature = [System.IO.File]::ReadAllBytes(
+                                (Resolve-Path "target/provenance.sig").Path
+                            )
+
+                            $valid = $rsa.VerifyData(
+                                $manifestBytes,
+                                $signature,
+                                [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+                            )
+
+                            if (-not $valid) {
+                                throw "PROMOTION REFUSEE : signature invalide"
+                            }
+
+                            Write-Host "Signature valide"
+
+                        } finally {
+                            $rsa.Dispose()
+                            $certificate.Dispose()
+                        }
+
+                        # 2. Lire le manifeste vérifié
+
+                        $manifest = Get-Content "target/provenance.json" -Raw |
+                            ConvertFrom-Json
+
+                        if (
+                            $manifest.commit -cne $env:GIT_SHA -or
+                            $manifest.buildNumber -ne [int]$env:BUILD_NUMBER -or
+                            $manifest.passed -ne $true -or
+                            $manifest.image -cne $env:REGISTRY_IMAGE
+                        ) {
+                            throw "PROMOTION REFUSEE : provenance incoherente"
+                        }
+
+                        # 3. Vérifier les empreintes des artefacts
+
+                        $jarHash = (
+                            Get-FileHash "target/reservations-1.0.0.jar" -Algorithm SHA256
+                        ).Hash.ToLowerInvariant()
+
+                        $sbomHash = (
+                            Get-FileHash "target/sbom.cdx.json" -Algorithm SHA256
+                        ).Hash.ToLowerInvariant()
+
+                        if (
+                            $manifest.jarSha256 -cne $jarHash -or
+                            $manifest.sbomSha256 -cne $sbomHash
+                        ) {
+                            throw "PROMOTION REFUSEE : artefact modifie"
+                        }
+
+                        # 4. Sélectionner le tag candidat
+
+                        $candidateTag = $env:CANDIDATE_TAG
+
+                        if ([string]::IsNullOrWhiteSpace($candidateTag)) {
+                            $candidateTag = $env:IMAGE_VERSION
+                        }
+
+                        if ($candidateTag -notmatch "^[0-9a-f]{40}-b[1-9][0-9]*$") {
+                            throw "Tag candidat invalide"
+                        }
+
+                        # 5. Récupérer le véritable digest du candidat
+
+                        $headers = @{
+                            Accept = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+                        }
+
+                        $uri = "$($env:REGISTRY_URL)/v2/reservations/manifests/$candidateTag"
+
+                        $response = Invoke-WebRequest `
+                            -UseBasicParsing `
+                            -Method Head `
+                            -Uri $uri `
+                            -Headers $headers
+
+                        $actualDigest = [string]$response.Headers["Docker-Content-Digest"]
+
+                        Write-Host "Digest attendu : $($manifest.digest)"
+                        Write-Host "Digest candidat : $actualDigest"
+
+                        # 6. Comparer les digests
+
+                        if ($actualDigest -cne $manifest.digest) {
+                            throw "PROMOTION REFUSEE : digest different"
+                        }
+
+                        $verifiedImage = "$($env:REGISTRY_IMAGE)@$actualDigest"
+
+                        Set-Content "target/verified-image.txt" `
+                            -Value $verifiedImage `
+                            -Encoding Ascii
+
+                        Write-Host "PROVENANCE VERIFIEE"
+
+                    '''
+                }
+            }
+        }
+
+        stage('Approbation encadrant') {
+
+            steps {
+
+                script {
+
+                    def image = readFile(
+                        'target/verified-image.txt'
+                    ).trim()
+
+                    timeout(time: 10, unit: 'MINUTES') {
+
+                        input message: "Autoriser le deploiement de ${image} ?",
+                              ok: 'Autoriser'
+                    }
+
+                    writeFile file: 'target/approved-image.txt',
+                              text: image + '\n'
+
+                    echo "IMAGE APPROUVEE : ${image}"
+                }
+            }
+        }
+
+    }
+
+    parameters {
+        string(
+            name: 'CANDIDATE_TAG',
+            defaultValue: '',
+            description: 'Tag candidat. Vide = image du build courant.'
+        )
     }
 
     post {
         success {
-           archiveArtifacts artifacts: 'target/*.jar,target/image-ref.txt,target/sbom.cdx.json,target/provenance.json,target/provenance.sig',
+           archiveArtifacts artifacts: 'target/*.jar,target/image-ref.txt,target/sbom.cdx.json,target/provenance.json,target/provenance.sig,target/verified-image.txt,target/approved-image.txt',
                             fingerprint: true
         }
     }
