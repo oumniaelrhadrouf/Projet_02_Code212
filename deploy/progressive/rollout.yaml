@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: reservations-progressive
+  namespace: recette-progressive
+spec:
+  replicas: 5
+
+  selector:
+    matchLabels:
+      app: reservations-progressive
+
+  template:
+    metadata:
+      labels:
+        app: reservations-progressive
+    spec:
+      containers:
+        - name: reservations
+          image: localhost:5000/reservations@sha256:a6601e5f9a392cb7cee840d7436e2a9bcd122589ba589804cc1d52a8dd08ec58
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+
+  strategy:
+    canary:
+      stableService: reservations-stable
+      canaryService: reservations-canary
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 20
+        - pause: {}

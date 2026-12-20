@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: reservations-progressive
+  namespace: recette-progressive
+spec:
+  type: ClusterIP
+  selector:
+    app: reservations-progressive
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reservations-stable
+  namespace: recette-progressive
+spec:
+  type: ClusterIP
+  selector:
+    app: reservations-progressive
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reservations-canary
+  namespace: recette-progressive
+spec:
+  type: ClusterIP
+  selector:
+    app: reservations-progressive
+  ports:
+    - port: 8080
+      targetPort: 8080
